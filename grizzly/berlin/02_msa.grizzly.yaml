@@ -1,0 +1,95 @@
+grizzly: 1
+# Berlin secondary, phase 3: district MSA results (ISQ Bezirkstabellen) as a proxy
+# for schools without Abitur data. Rebuilds
+# data_berlin/intermediate/combined_schools_with_metadata_msa.csv
+# (scripts_berlin/enrichment/add_msa_to_combined_master.py).
+nodes:
+  combined:
+    tool: read_file
+    path: data_berlin/grizzly/combined_schools_with_metadata.parquet
+  numbered:
+    tool: row_id
+    in: combined
+    name: row_order
+  # The district names as the ISQ table spells them. Only these spellings are
+  # mapped (as in the Python script); 'Neukoelln' stays unmatched.
+  keyed:
+    tool: formula
+    in: numbered
+    columns:
+      has_abitur: >-
+        (is_not_null(abitur_durchschnitt_2024) and abitur_durchschnitt_2024 != 0)
+        or (is_not_null(abitur_durchschnitt_2023) and abitur_durchschnitt_2023 != 0)
+        or (is_not_null(abitur_durchschnitt_2025) and abitur_durchschnitt_2025 != 0)
+      msa_key: >-
+        'Friedrichshain-Kreuzberg' if strip(bezirk) == 'Friedrichshain Kreuzberg' else
+        'Charlottenburg-Wilmersdorf' if strip(bezirk) == 'Charlottenburg Wilmersdorf' else
+        'Tempelhof-Schöneberg' if strip(bezirk) in ['Tempelhof Schöneberg', 'Tempelhof Schoeneberg'] else
+        'Treptow-Köpenick' if strip(bezirk) in ['Treptow Köpenick', 'Treptow Koepenick'] else
+        'Marzahn-Hellersdorf' if strip(bezirk) == 'Marzahn Hellersdorf' else
+        'Steglitz-Zehlendorf' if strip(bezirk) == 'Steglitz Zehlendorf' else
+        strip(bezirk)
+  msa_bezirke:
+    tool: text_input
+    rows:
+      - {msa_bezirk: Mitte, nd_2024: 2.6, bq_2024: 63.0, plus_2024: 38.0, tn_2024: 1150, nd_2023: 2.6, bq_2023: 62.0, plus_2023: 37.0, tn_2023: 1120}
+      - {msa_bezirk: Friedrichshain-Kreuzberg, nd_2024: 2.5, bq_2024: 67.0, plus_2024: 43.0, tn_2024: 980, nd_2023: 2.5, bq_2023: 66.0, plus_2023: 42.0, tn_2023: 960}
+      - {msa_bezirk: Pankow, nd_2024: 2.3, bq_2024: 75.0, plus_2024: 52.0, tn_2024: 1100, nd_2023: 2.3, bq_2023: 74.0, plus_2023: 51.0, tn_2023: 1080}
+      - {msa_bezirk: Charlottenburg-Wilmersdorf, nd_2024: 2.4, bq_2024: 71.0, plus_2024: 48.0, tn_2024: 850, nd_2023: 2.4, bq_2023: 72.0, plus_2023: 49.0, tn_2023: 840}
+      - {msa_bezirk: Spandau, nd_2024: 2.5, bq_2024: 68.0, plus_2024: 44.0, tn_2024: 1050, nd_2023: 2.5, bq_2023: 67.0, plus_2023: 43.0, tn_2023: 1030}
+      - {msa_bezirk: Steglitz-Zehlendorf, nd_2024: 2.3, bq_2024: 76.0, plus_2024: 54.0, tn_2024: 926, nd_2023: 2.3, bq_2023: 77.0, plus_2023: 55.0, tn_2023: 910}
+      - {msa_bezirk: Tempelhof-Schöneberg, nd_2024: 2.4, bq_2024: 70.0, plus_2024: 47.0, tn_2024: 1020, nd_2023: 2.4, bq_2023: 72.0, plus_2023: 49.0, tn_2023: 1000}
+      - {msa_bezirk: Neukölln, nd_2024: 2.7, bq_2024: 56.0, plus_2024: 32.0, tn_2024: 1300, nd_2023: 2.7, bq_2023: 55.0, plus_2023: 31.0, tn_2023: 1280}
+      - {msa_bezirk: Treptow-Köpenick, nd_2024: 2.4, bq_2024: 72.0, plus_2024: 49.0, tn_2024: 980, nd_2023: 2.4, bq_2023: 71.0, plus_2023: 48.0, tn_2023: 970}
+      - {msa_bezirk: Marzahn-Hellersdorf, nd_2024: 2.5, bq_2024: 65.0, plus_2024: 41.0, tn_2024: 1400, nd_2023: 2.5, bq_2023: 64.0, plus_2023: 40.0, tn_2023: 1380}
+      - {msa_bezirk: Lichtenberg, nd_2024: 2.4, bq_2024: 69.0, plus_2024: 45.0, tn_2024: 1200, nd_2023: 2.4, bq_2023: 68.0, plus_2023: 44.0, tn_2023: 1180}
+      - {msa_bezirk: Reinickendorf, nd_2024: 2.4, bq_2024: 68.0, plus_2024: 44.0, tn_2024: 1100, nd_2023: 2.4, bq_2023: 67.0, plus_2023: 43.0, tn_2023: 1090}
+  with_district:
+    tool: join
+    left: keyed
+    right: msa_bezirke
+    left_on: msa_key
+    right_on: msa_bezirk
+  left_joined:
+    tool: union
+    inputs: [with_district.joined, with_district.left_only]
+  in_order:
+    tool: sort
+    in: left_joined
+    by: [row_order]
+  msa:
+    tool: formula
+    in: in_order
+    columns:
+      leistungsdaten_quelle: "'Schule_Abitur' if has_abitur else 'Bezirk_MSA'"
+      msa_notendurchschnitt_bezirk_2024: "None if has_abitur else nd_2024"
+      msa_bestehensquote_bezirk_2024: "None if has_abitur else bq_2024"
+      msa_plus_quote_bezirk_2024: "None if has_abitur else plus_2024"
+      msa_teilnehmer_bezirk_2024: "None if has_abitur else tn_2024"
+      msa_notendurchschnitt_bezirk_2023: "None if has_abitur else nd_2023"
+      msa_bestehensquote_bezirk_2023: "None if has_abitur else bq_2023"
+      msa_plus_quote_bezirk_2023: "None if has_abitur else plus_2023"
+      msa_teilnehmer_bezirk_2023: "None if has_abitur else tn_2023"
+      notendurchschnitt_unified_2024: "abitur_durchschnitt_2024 if has_abitur else nd_2024"
+      notendurchschnitt_unified_2023: "abitur_durchschnitt_2023 if has_abitur else nd_2023"
+  combined_msa:
+    tool: select
+    in: msa
+    keep: [schulnummer, schulname, school_type, schulart, traegerschaft,
+           strasse, plz, ortsteil, bezirk, telefon, email, website, leitung,
+           schueler_2024_25, lehrer_2024_25, schueler_2023_24, lehrer_2023_24,
+           schueler_2022_23, lehrer_2022_23, sprachen,
+           abitur_durchschnitt_2024, abitur_durchschnitt_2023, abitur_durchschnitt_2025,
+           abitur_erfolgsquote_2024, abitur_erfolgsquote_2025,
+           msa_notendurchschnitt_bezirk_2024, msa_bestehensquote_bezirk_2024,
+           msa_plus_quote_bezirk_2024, msa_teilnehmer_bezirk_2024,
+           msa_notendurchschnitt_bezirk_2023, msa_bestehensquote_bezirk_2023,
+           msa_plus_quote_bezirk_2023, msa_teilnehmer_bezirk_2023,
+           leistungsdaten_quelle, notendurchschnitt_unified_2024, notendurchschnitt_unified_2023,
+           nachfrage_plaetze_2025_26, nachfrage_wuensche_2025_26, nachfrage_prozent_2025_26,
+           nachfrage_plaetze_2024_25, nachfrage_wuensche_2024_25,
+           belastungsstufe, migration_2024_25, migration_2023_24, metadata_source]
+  write_msa:
+    tool: write_file
+    in: combined_msa
+    path: data_berlin/grizzly/combined_schools_with_metadata_msa.parquet
