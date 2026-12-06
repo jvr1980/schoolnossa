@@ -60,3 +60,6 @@ data_*/
 # macOS AppleDouble sidecar files
 ._*
 **/._*
+
+# VisualGrizzly cache and run history
+.grizzly/

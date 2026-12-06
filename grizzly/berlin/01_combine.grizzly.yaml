@@ -1,0 +1,199 @@
+grizzly: 1
+# Berlin secondary, phase 2: the bildung.berlin.de lists (ISS and Gymnasien) with
+# their metadata tables. Rebuilds data_berlin/intermediate/combined_schools_with_metadata.csv
+# (scripts_berlin/processing/combine_gymnasium_iss_bildung_berlin_and_metadata.py).
+nodes:
+  read_iss:
+    tool: read_file
+    path: data_berlin/raw/bildung_berlin_iss.csv
+    encoding: utf-8-sig
+  read_gym:
+    tool: read_file
+    path: data_berlin/raw/bildung_berlin_gymnasien.csv
+    encoding: utf-8-sig
+
+  # Schools in both lists offer ISS and Gymnasium: one row, typed ISS-Gymnasium,
+  # in the ISS list's place.
+  iss_numbered:
+    tool: row_id
+    in: read_iss
+    name: list_order
+  gym_numbers:
+    tool: select
+    in: read_gym
+    keep: [schulnummer]
+    rename: {schulnummer: gym_schulnummer}
+  iss_vs_gym:
+    tool: join
+    left: iss_numbered
+    right: gym_numbers
+    left_on: schulnummer
+    right_on: gym_schulnummer
+  dual_programme:
+    tool: formula
+    in: iss_vs_gym.joined
+    columns:
+      school_type: "'ISS-Gymnasium'"
+  iss_only:
+    tool: formula
+    in: iss_vs_gym.left_only
+    columns:
+      school_type: "'ISS'"
+  iss_typed:
+    tool: union
+    inputs: [dual_programme, iss_only]
+  iss_in_order:
+    tool: sort
+    in: iss_typed
+    by: [list_order]
+  iss_numbers:
+    tool: select
+    in: read_iss
+    keep: [schulnummer]
+    rename: {schulnummer: iss_schulnummer}
+  gym_vs_iss:
+    tool: join
+    left: read_gym
+    right: iss_numbers
+    left_on: schulnummer
+    right_on: iss_schulnummer
+  gym_only:
+    tool: formula
+    in: gym_vs_iss.left_only
+    columns:
+      school_type: "'Gymnasium'"
+  bildung:
+    tool: union
+    inputs: [iss_in_order, gym_only]
+  bildung_numbered:
+    tool: row_id
+    in: bildung
+    name: row_order
+
+  # Metadata: sekundarschulen-berlin.de (ISS) and the hand-kept Gymnasium table.
+  read_iss_meta:
+    tool: read_file
+    path: data_berlin/raw/ISS_master_table.xlsx
+  iss_meta:
+    tool: select
+    in: read_iss_meta
+    rename:
+      Schulnummer: meta_schulnummer
+      Schulname: meta_schulname
+      Bezirk: meta_bezirk
+      Adresse: meta_adresse
+      Ortsteil: meta_ortsteil
+      Schueler_2024_25: schueler_2024_25
+      Lehrer_2024_25: lehrer_2024_25
+      Schueler_2023_24: schueler_2023_24
+      Lehrer_2023_24: lehrer_2023_24
+      Sprachen: sprachen
+      Homepage: meta_homepage
+      Nachfrage_Plaetze_2025_26: nachfrage_plaetze_2025_26
+      Nachfrage_Wuensche_2025_26: nachfrage_wuensche_2025_26
+      Nachfrage_Prozent_2025_26: nachfrage_prozent_2025_26
+      Abitur_Durchschnitt_2024: abitur_durchschnitt_2024
+      Abitur_Durchschnitt_2023: abitur_durchschnitt_2023
+      Belastungsstufe: belastungsstufe
+      Migration_2024_25: migration_2024_25
+      Migration_2023_24: migration_2023_24
+    cast:
+      Schueler_2024_25: float
+      Lehrer_2024_25: float
+      Schueler_2023_24: float
+      Lehrer_2023_24: float
+      Nachfrage_Plaetze_2025_26: float
+      Nachfrage_Wuensche_2025_26: float
+      Nachfrage_Prozent_2025_26: float
+      Abitur_Durchschnitt_2024: float
+      Abitur_Durchschnitt_2023: float
+      Belastungsstufe: float
+      Migration_2024_25: float
+      Migration_2023_24: float
+  iss_meta_source:
+    tool: formula
+    in: iss_meta
+    columns:
+      metadata_source: "'ISS'"
+  read_gym_meta:
+    tool: read_file
+    path: data_berlin/raw/berlin_gymnasiums_detailed_v2.xlsx
+  gym_meta:
+    tool: select
+    in: read_gym_meta
+    rename:
+      Schulnummer: meta_schulnummer
+      Schulname: meta_schulname
+      Bezirk: meta_bezirk
+      Adresse: meta_adresse
+      Schüler_2024/25: schueler_2024_25
+      Lehrer_2024/25: lehrer_2024_25
+      Schüler_2023/24: schueler_2023_24
+      Lehrer_2023/24: lehrer_2023_24
+      Schüler_2022/23: schueler_2022_23
+      Lehrer_2022/23: lehrer_2022_23
+      Sprachen: sprachen
+      Homepage: meta_homepage
+      Nachfrage_Plätze_2024/25: nachfrage_plaetze_2024_25
+      Nachfrage_Wünsche_2024/25: nachfrage_wuensche_2024_25
+      Nachfrage_Plätze_2025/26: nachfrage_plaetze_2025_26
+      Nachfrage_Wünsche_2025/26: nachfrage_wuensche_2025_26
+      Abiturnotendurchschnitt_2024: abitur_durchschnitt_2024
+      Abiturerfolgsquote_2024: abitur_erfolgsquote_2024
+      Abiturnotendurchschnitt_2025: abitur_durchschnitt_2025
+      Abiturerfolgsquote_2025: abitur_erfolgsquote_2025
+  gym_meta_source:
+    tool: formula
+    in: gym_meta
+    columns:
+      metadata_source: "'Gymnasium'"
+  metadata:
+    tool: union
+    inputs: [iss_meta_source, gym_meta_source]
+
+  # Left join on schulnummer: every bildung row, with metadata where it exists.
+  with_meta:
+    tool: join
+    left: bildung_numbered
+    right: metadata
+    left_on: schulnummer
+    right_on: meta_schulnummer
+  left_joined:
+    tool: union
+    inputs: [with_meta.joined, with_meta.left_only]
+  in_list_order:
+    tool: sort
+    in: left_joined
+    by: [row_order]
+
+  # Consolidate: bildung values first, metadata as fallback; websites as https
+  # without a trailing slash; public or private from the third character of
+  # the school number (P = private).
+  consolidated:
+    tool: formula
+    in: in_list_order
+    columns:
+      bezirk: coalesce(bezirk, meta_bezirk)
+      ortsteil: coalesce(ortsteil, meta_ortsteil)
+      website: >-
+        coalesce(regex_replace(regex_replace(strip(website), '^http://', 'https://'), '/+$', ''),
+                 regex_replace(regex_replace(strip(meta_homepage), '^http://', 'https://'), '/+$', ''))
+      traegerschaft: >-
+        None if is_null(schulnummer) else
+        ('Privat' if substr(upper(strip(schulnummer)), 3, 1) == 'P' else 'Öffentlich')
+  combined:
+    tool: select
+    in: consolidated
+    keep: [schulnummer, schulname, school_type, schulart, traegerschaft,
+           strasse, plz, ortsteil, bezirk, telefon, email, website, leitung,
+           schueler_2024_25, lehrer_2024_25, schueler_2023_24, lehrer_2023_24,
+           schueler_2022_23, lehrer_2022_23, sprachen,
+           abitur_durchschnitt_2024, abitur_durchschnitt_2023, abitur_durchschnitt_2025,
+           abitur_erfolgsquote_2024, abitur_erfolgsquote_2025,
+           nachfrage_plaetze_2025_26, nachfrage_wuensche_2025_26, nachfrage_prozent_2025_26,
+           nachfrage_plaetze_2024_25, nachfrage_wuensche_2024_25,
+           belastungsstufe, migration_2024_25, migration_2023_24, metadata_source]
+  write_combined:
+    tool: write_file
+    in: combined
+    path: data_berlin/grizzly/combined_schools_with_metadata.parquet
