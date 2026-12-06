@@ -1,0 +1,29 @@
+grizzly: 1
+# Berlin secondary, phase 8 (second half): the three most similar schools by
+# cosine similarity of the description embeddings, the school itself excluded
+# (Berlin_secondary_school_data_asset_builder_orchestrator.py, phase 8).
+# Uses the embeddings already in the final table, so no API calls.
+nodes:
+  final:
+    tool: read_file
+    path: data_berlin/final/school_master_table_final_with_embeddings.parquet
+    columns: [schulnummer, embedding]
+  similar:
+    tool: sql
+    inputs: {s: final}
+    query: |-
+      with e as (select schulnummer, cast(embedding as double[]) as v from s where embedding is not null),
+      pairs as (
+        select a.schulnummer, b.schulnummer as other, list_cosine_similarity(a.v, b.v) as sim
+        from e a join e b on a.schulnummer <> b.schulnummer),
+      ranked as (
+        select *, row_number() over (partition by schulnummer order by sim desc) as rank from pairs)
+      select schulnummer,
+             max(other) filter (where rank = 1) as most_similar_school_no_01,
+             max(other) filter (where rank = 2) as most_similar_school_no_02,
+             max(other) filter (where rank = 3) as most_similar_school_no_03
+      from ranked where rank <= 3 group by schulnummer
+  write_similar:
+    tool: write_file
+    in: similar
+    path: data_berlin/grizzly/most_similar_schools.parquet
