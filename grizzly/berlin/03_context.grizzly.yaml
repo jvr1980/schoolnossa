@@ -1,0 +1,197 @@
+grizzly: 1
+# Berlin secondary, phase 5: crime (district), traffic (Telraam and Ecocounter
+# sensors within 500 m) and transit (BVG). Rebuilds the crime_*, latitude,
+# longitude, traffic_* and transit_* columns of the final table
+# (scripts_shared/enrichment/enrich_berlin_schools_with_crime.py,
+#  scripts_berlin/enrichment/enrich_schools_with_traffic.py,
+#  scripts_berlin/enrichment/enrich_schools_with_transit.py).
+#
+# Offline: coordinates come from the geocoding cache (the Python script asks
+# Google, or Nominatim, only for schools missing from it), and transit from the
+# BVG cache (the Python script calls the BVG REST API per school; grizzly has
+# no HTTP tool).
+nodes:
+  schools:
+    tool: read_file
+    path: data_berlin/grizzly/combined_schools_with_metadata_msa.parquet
+  numbered:
+    tool: row_id
+    in: schools
+    name: row_order
+
+  # --- Crime: Bezirk from the school number when the list has none -----------
+  bezirk_codes:
+    tool: text_input
+    rows:
+      - {bezirk_code: '01', bezirk_name: Mitte}
+      - {bezirk_code: '02', bezirk_name: Friedrichshain-Kreuzberg}
+      - {bezirk_code: '03', bezirk_name: Pankow}
+      - {bezirk_code: '04', bezirk_name: Charlottenburg-Wilmersdorf}
+      - {bezirk_code: '05', bezirk_name: Spandau}
+      - {bezirk_code: '06', bezirk_name: Steglitz-Zehlendorf}
+      - {bezirk_code: '07', bezirk_name: Tempelhof-Schöneberg}
+      - {bezirk_code: '08', bezirk_name: Neukölln}
+      - {bezirk_code: '09', bezirk_name: Treptow-Köpenick}
+      - {bezirk_code: '10', bezirk_name: Marzahn-Hellersdorf}
+      - {bezirk_code: '11', bezirk_name: Lichtenberg}
+      - {bezirk_code: '12', bezirk_name: Reinickendorf}
+  crime_table:
+    tool: read_file
+    path: data_berlin/raw/bezirk_crime_statistics.csv
+    encoding: utf-8-sig
+  with_bezirk:
+    tool: sql
+    inputs: {s: numbered, b: bezirk_codes}
+    query: >-
+      select s.* replace (coalesce(nullif(s.bezirk, ''), b.bezirk_name) as bezirk)
+      from s left join b on b.bezirk_code = substr(trim(s.schulnummer), 1, 2)
+  with_crime:
+    tool: sql
+    inputs: {s: with_bezirk, c: crime_table}
+    query: >-
+      select s.*, columns(c.* exclude (lor_code, bezirk_name)) as "crime_\0"
+      from s left join c on c.bezirk_name = s.bezirk
+
+  # --- Coordinates from the geocoding cache ----------------------------------
+  geo_cache:
+    tool: read_file
+    path: data_berlin/cache/geocoded_schools_cache.json
+  geo_rows:
+    tool: unpivot
+    in: geo_cache
+    name: geo_schulnummer
+    value: hit
+  geo_flat:
+    tool: unnest
+    in: geo_rows
+    column: hit
+
+  # --- Sensors: the middle vertex of a Telraam segment's first line; an
+  #     Ecocounter's point --------------------------------------------------
+  telraam_json:
+    tool: read_file
+    path: data_berlin/raw/traffic_data/metadata/bzm_telraam_segments.geojson
+    format: json
+  telraam_features:
+    tool: explode
+    in: telraam_json
+    column: features
+  ecocounter_json:
+    tool: read_file
+    path: data_berlin/raw/traffic_data/metadata/bzm_ecocounter_segments.geojson
+    format: json
+  ecocounter_features:
+    tool: explode
+    in: ecocounter_json
+    column: features
+  sensors:
+    tool: sql
+    inputs: {t: telraam_features, e: ecocounter_features}
+    query: >-
+      with tl as (
+        select features.properties.segment_id as segment_id, features.geometry.type as gtype,
+               cast(features.geometry.coordinates as varchar) as coords_text
+        from t),
+      tl_points as (
+        select segment_id,
+               case when gtype = 'MultiLineString'
+                    then cast(coords_text as double[][][])[1][len(cast(coords_text as double[][][])[1]) // 2 + 1]
+                    when gtype = 'Point' then cast(coords_text as double[]) end as lonlat
+        from tl where gtype in ('MultiLineString', 'Point'))
+      select segment_id, lonlat[2] as sensor_lat, lonlat[1] as sensor_lon, 'telraam' as counter_type
+      from tl_points where lonlat is not null
+      union all
+      select features.properties.segment_id, features.geometry.coordinates[2], features.geometry.coordinates[1], 'ecocounter'
+      from e where len(features.geometry.coordinates) >= 2
+
+  # --- Sensor data: Telraam 2024 means per segment; Ecocounter's newest year
+  #     with files (2022: none for 2024) for bicycles -------------------------
+  telraam_months:
+    for_each: {files: "data_berlin/raw/traffic_data/telraam/bzm_telraam_2024_*.csv.gz"}
+    body:
+      month:
+        tool: read_file
+        path: item.path
+        format: csv
+  ecocounter_months:
+    for_each: {files: "data_berlin/raw/traffic_data/ecocounter/bzm_ecocounter_2022_*.csv.gz"}
+    body:
+      month:
+        tool: read_file
+        path: item.path
+        format: csv
+  segment_metrics:
+    tool: sql
+    inputs: {t: telraam_months, e: ecocounter_months}
+    query: >-
+      with tm as (
+        select segment_id, round_even(avg(car_total), 1) as cars, round_even(avg(bike_total), 1) as bikes,
+               round_even(avg(ped_total), 1) as peds, round_even(avg(v85), 1) as v85
+        from t group by segment_id),
+      em as (select segment_id, round_even(avg(bike_total), 1) as bikes from e group by segment_id)
+      select tm.segment_id, tm.cars, coalesce(em.bikes, tm.bikes) as bikes, tm.peds, tm.v85, 'telraam' as source
+      from tm left join em using (segment_id)
+      union all
+      select em.segment_id, null, em.bikes, null, null, 'ecocounter'
+      from em where em.segment_id not in (select segment_id from tm)
+
+  # --- Schools to sensors within 500 m (haversine, R = 6371 km) --------------
+  traffic:
+    tool: sql
+    inputs: {s: with_crime, g: geo_flat, sen: sensors, m: segment_metrics}
+    query: >-
+      with located as (
+        select s.schulnummer, g.hit_lat as latitude, g.hit_lon as longitude
+        from s left join g on g.geo_schulnummer = cast(s.schulnummer as varchar)),
+      pairs as (
+        select l.schulnummer, sen.segment_id,
+               6371000 * 2 * atan2(sqrt(a), sqrt(1 - a)) as d
+        from located l, sen,
+             lateral (select pow(sin(radians(sen.sensor_lat - l.latitude) / 2), 2)
+                             + cos(radians(l.latitude)) * cos(radians(sen.sensor_lat))
+                             * pow(sin(radians(sen.sensor_lon - l.longitude) / 2), 2) as a)
+        where l.latitude is not null),
+      near as (select * from pairs where d <= 500),
+      per_school as (
+        select n.schulnummer,
+               round_even(avg(m.cars), 1) as traffic_avg_cars_per_hour,
+               round_even(avg(m.bikes), 1) as traffic_avg_bikes_per_hour,
+               round_even(avg(m.peds), 1) as traffic_avg_pedestrians_per_hour,
+               round_even(avg(m.v85), 1) as traffic_v85_speed,
+               min(round_even(n.d, 1)) as traffic_sensor_distance_m,
+               count(*) as traffic_sensor_count,
+               nullif(string_agg(distinct m.source, '/' order by m.source), '') as traffic_data_source
+        from near n left join m on m.segment_id = n.segment_id
+        group by n.schulnummer)
+      select l.schulnummer as t_schulnummer, l.latitude, l.longitude,
+             p.traffic_avg_cars_per_hour, p.traffic_avg_bikes_per_hour,
+             p.traffic_avg_pedestrians_per_hour, p.traffic_v85_speed, p.traffic_sensor_distance_m,
+             case when l.latitude is null then null else coalesce(p.traffic_sensor_count, 0) end
+               as traffic_sensor_count,
+             p.traffic_data_source
+      from located l left join per_school p on p.schulnummer = l.schulnummer
+
+  # --- Transit: the BVG results as cached ------------------------------------
+  transit_cache:
+    tool: read_file
+    path: data_berlin/cache/bvg_transit_cache.csv
+    encoding: utf-8-sig
+  transit:
+    tool: select
+    in: transit_cache
+    drop: [transit_fetched_at, transit_cache_source]
+    rename: {schulnummer: tr_schulnummer}
+
+  context:
+    tool: sql
+    inputs: {s: with_crime, t: traffic, tr: transit}
+    query: >-
+      select s.* exclude (row_order), t.* exclude (t_schulnummer), tr.* exclude (tr_schulnummer)
+      from s
+      left join t on t.t_schulnummer = s.schulnummer
+      left join tr on tr.tr_schulnummer = s.schulnummer
+      order by s.row_order
+  write_context:
+    tool: write_file
+    in: context
+    path: data_berlin/grizzly/schools_with_context.parquet
